@@ -40,7 +40,7 @@ function fixture(count = 8, random = () => 0.3) {
   const complete = async batch => value(await service.completeFeed({ ownerId: 'owner', batchId: batch.batchId, idempotencyKey: `complete:${batch.batchId}` }));
   const answer = (batch, question, overrides = {}) => service.answerReview({ ownerId: 'owner', batchId: batch.batchId, questionId: question.questionId, questionRevision: question.revision, selectedChoiceIds: question.kind === 'fill-blank' ? [] : ['a'], ...(question.kind === 'fill-blank' ? { blankAnswers: [{ id: 'blank-1', text: 'tonic' }] } : {}), idempotencyKey: `answer:${batch.batchId}:${question.questionId}`, ...overrides });
   const skip = (batch, question, overrides = {}) => service.skipReview({ ownerId: "owner", batchId: batch.batchId, questionId: question.questionId, questionRevision: question.revision, idempotencyKey: `skip:${batch.batchId}:${question.questionId}`, ...overrides });
-  return { db, service, value, complete, answer, skip, setBeforeGrade: value => { beforeGrade = value; }, setSkipUnavailable: value => { skipUnavailable = value; }, gradingRequests, day: () => clock.slice(0, 10), setClock: value => { clock = value; }, setProbability: value => { probability = value; }, setUnavailable: value => { unavailable = value; } };
+  return { db, database, service, value, complete, answer, skip, setBeforeGrade: value => { beforeGrade = value; }, setSkipUnavailable: value => { skipUnavailable = value; }, gradingRequests, day: () => clock.slice(0, 10), setClock: value => { clock = value; }, setProbability: value => { probability = value; }, setUnavailable: value => { unavailable = value; } };
 }
 
 test('Review shuffles all choice labels together per batch, keeps reload order and grades stable IDs', async () => {
@@ -569,6 +569,47 @@ test('concurrent sibling successes promote once and stale refreshed batches cann
   } finally { f.db.close(); }
 });
 
+
+test('Less like this replaces a Feed slot and keeps the dismissed card out for the day', async () => {
+  for (const count of [1, 5, 6]) {
+    const f = fixture(count, () => 0);
+    try {
+      const initial = f.value(await f.service.loadFeed('owner', f.day()));
+      const dismissed = initial.items[0].knowledgeId;
+      f.value(await f.service.setPreference({ ownerId: 'owner', knowledgeId: dismissed, choice: 'less', idempotencyKey: 'dismiss-card' }));
+      const next = f.value(await f.service.loadFeed('owner', f.day()));
+      const retained = initial.batch.itemIds.slice(1);
+      assert.deepEqual(next.items.map(item => item.knowledgeId), count === 6 ? ['knowledge-5', ...retained] : retained);
+      if (next.batch) {
+        assert.equal(next.batch.batchId, initial.batch.batchId);
+        assert.deepEqual(f.value(await f.service.loadFeed('owner', f.day())), next);
+        await f.complete(next.batch);
+      }
+      assert.equal(f.db.prepare('SELECT studied_at FROM learner_knowledge_state WHERE knowledge_id = ?').get(dismissed).studied_at, null);
+      const redraw = f.value(await f.service.loadFeed('owner', f.day(), true));
+      assert.equal(redraw.items.some(item => item.knowledgeId === dismissed), false);
+      f.setClock('2026-10-19T00:00:00.000Z');
+      assert.equal(f.value(await f.service.loadFeed('owner', f.day())).items[0].knowledgeId, dismissed);
+    } finally { f.db.close(); }
+  }
+});
+
+test('Completing a Feed revision during replacement records no stale study activity', async () => {
+  const f = fixture(6, () => 0);
+  try {
+    const { batch } = f.value(await f.service.loadFeed('owner', f.day()));
+    f.value(await f.service.setPreference({ ownerId: 'owner', knowledgeId: batch.itemIds[0], choice: 'less', idempotencyKey: 'dismiss-card' }));
+    const write = f.database.batch;
+    f.database.batch = async statements => {
+      f.value(await f.service.loadFeed('owner', f.day()));
+      return write(statements);
+    };
+    const result = await f.service.completeFeed({ ownerId: 'owner', batchId: batch.batchId, idempotencyKey: 'complete-stale' });
+    assert.equal(result.ok, false);
+    assert.equal(f.db.prepare('SELECT COUNT(*) n FROM learner_knowledge_state WHERE studied_at IS NOT NULL').get().n, 0);
+    assert.equal(f.db.prepare("SELECT COUNT(*) n FROM learner_batch_commands WHERE command_kind = 'feed-complete'").get().n, 0);
+  } finally { f.db.close(); }
+});
 
 test('Feed keeps its view-count bias while frequently viewed eligible cards can still be drawn', async () => {
   let random = 0.15;

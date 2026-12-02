@@ -125,6 +125,15 @@ export function createExperienceActions(dependencies) {
       dependencies.render("setting-motion", null);
     },
 
+    /** @param {number} seconds */
+    updateReviewCountdown(seconds) {
+      const current = dependencies.getSettings();
+      const saved = dependencies.store.save(freeze({ ...current, reviewCountdownSeconds: seconds }));
+      dependencies.setSettings(saved.ok ? saved.value : current, saved.ok ? null : saved.error);
+      dependencies.render("setting-review-countdown", null);
+      return saved.ok;
+    },
+
     reset() {
       const erased = dependencies.store.erase();
       if (!erased.ok) {

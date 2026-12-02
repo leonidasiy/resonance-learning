@@ -72,6 +72,7 @@ Deno.test("appearance is owner-scoped, exported, and erased; retired layouts rem
   );
   const presets = JSON.parse(presetMatch?.[1] ?? "{}");
   const presetSource = JSON.stringify(presets);
+  const settings = readSettingsMarkup(html);
   assert(
     source.includes("new SettingsRepository({") &&
       source.includes("ownerId: LOCAL_OWNER_ID"),
@@ -98,14 +99,14 @@ Deno.test("appearance is owner-scoped, exported, and erased; retired layouts rem
     "A partial reset must report the settings failure and reload empty learning state.",
   );
   assert(
-    source.includes('data-setting="theme"') &&
-      !source.includes('data-setting="layout"') &&
+    settings.includes('data-setting="theme"') &&
+      !settings.includes('data-setting="layout"') &&
       !source.includes('data-setting="${setting}"') &&
       source.includes('themeOption("light", "Fieldnotes")') &&
       source.includes('themeOption("dark", "Observatory")') &&
-      !source.includes("<legend>Visual theme</legend>") &&
-      !source.includes('<legend>Workspace layout</legend>') &&
-      source.includes('data-setting="sound"'),
+      !settings.includes("<legend>Visual theme</legend>") &&
+      !settings.includes('<legend>Workspace layout</legend>') &&
+      settings.includes('data-setting="sound"'),
     "Settings must expose the showcase pair and sound, not the retired layout selector.",
   );
   for (
@@ -527,12 +528,19 @@ Deno.test("Learner controls expose independent daily targets and batch ownership
   const source = await Deno.readTextFile(new URL("src/app.js", root)) + await Deno.readTextFile(new URL("src/routes/navigation.js", root));
   const libraryRoute = await readLibraryPresentation();
   const learner = await readLearnerPresentation();
+  const settings = readSettingsMarkup(await Deno.readTextFile(new URL("index.html", root)));
   assert(
     source.includes("data-daily-settings-form") &&
-      source.includes('min="1" max="50"') &&
-      source.includes('name="daily-recall-limit" type="number" min="0" step="1"') &&
-      source.includes("Independent daily goals: knowledge cards studied on Feed and quiz cards completed on Review."),
+      settings.includes('min="1" max="50"') &&
+      settings.includes('name="daily-recall-limit" type="number" min="0" step="1"') &&
+      settings.includes("Independent daily goals: knowledge cards studied on Feed and quiz cards completed on Review."),
     "Settings must expose independent learning and review targets with their current input bounds.",
+  );
+  assert(
+    settings.includes('for="review-countdown">Auto-refresh countdown (seconds)') &&
+      settings.includes('type="number" min="1" step="1" required aria-describedby="review-countdown-help"') &&
+      source.includes("actions.updateReviewCountdown(seconds)"),
+    "The accessible Review countdown field must submit its duration in seconds.",
   );
   assert(
     !source.includes('import("./routes/review.js")') &&
@@ -589,8 +597,9 @@ Deno.test("Discover remains a lazy destination with one bounded search command",
     source.indexOf("rerender:", source.indexOf("navigateToLibrary:")),
   );
   assert(
-    libraryNavigation.includes("libraryPageController?.revealSource(sourceId)"),
-    "A Discover approval must reveal its source in an already-opened Library before navigation.",
+    libraryNavigation.includes("openLibraryDestination(sourceId)") &&
+      source.includes("libraryPageController?.revealSource(destination)"),
+    "A Discover approval must carry the selected source into Library navigation.",
   );
   assert(
     discoveryPage.includes("data-discovery-search-form") &&
@@ -788,6 +797,13 @@ async function readLibraryPresentation() {
   const data = html.match(/<script id="library-markup" type="application\/json">([\s\S]*?)<\/script>/)?.[1];
   if (!data) throw new Error("Library shell markup missing");
   return await Deno.readTextFile(new URL("src/routes/library.js", root)) + JSON.parse(data).flat().join("");
+}
+
+/** @param {string} html */
+function readSettingsMarkup(html) {
+  const data = html.match(/<script id="settings-markup" type="application\/json">([\s\S]*?)<\/script>/)?.[1];
+  if (!data) throw new Error("Settings shell markup missing");
+  return JSON.parse(data).flat().join("");
 }
 
 async function readLearnerPresentation() {

@@ -320,6 +320,54 @@ Deno.test("preference motion follows actual settlement, rejects duplicate pendin
   }
 });
 
+Deno.test("Less like this saves once, reloads the current Feed, and focuses the replacement", async () => {
+  const originalElement = Object.getOwnPropertyDescriptor(globalThis, "HTMLElement");
+  class Button {
+    dataset = { knowledgeId: "dismissed", preference: "less" };
+    click = () => {};
+    /** @param {string} _type @param {() => void} listener */
+    addEventListener(_type, listener) { this.click = listener; }
+  }
+  Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: Button });
+  try {
+    const card = (/** @type {string} */ id) => ({ knowledgeId: id, sourceId: "source-1", sourceRevision: 1, sourceClassification: null, sourceClassificationRevision: 0, questionId: "question-1", title: "Source", summary: "Summary of " + id, sourceUrl: "https://example.test/source", evidenceAnchorIds: ["page:1"], media: null, questionLocked: true });
+    const calls = /** @type {string[]} */ ([]);
+    let saved = false;
+    let focusPreservesScroll = false;
+    const controller = createLearnerController({
+      fetch: async (url, init) => {
+        const path = new URL(String(url)).pathname.split("/").at(-1) ?? "";
+        calls.push(path);
+        if (path === "knowledge-preference") {
+          assert(JSON.parse(String(init?.body)).choice === "less", "Save the specified preference.");
+          saved = true;
+          return response({ result: { saved } });
+        }
+        const itemIds = [saved ? "replacement" : "dismissed", "retained"];
+        return response({ result: { batch: { ...review.batch, batchId: "feed:a", itemIds }, items: itemIds.map(card) } });
+      }, baseUrl: "https://app.example.test/", timeoutMs: 1000, escapeHtml: value => value,
+      now: () => "2026-09-01T12:00:00.000Z", createId: () => "test",
+      onChange: (_message, focus, _heading, _view, preserveScroll) => {
+        if (focus === "read:replacement") focusPreservesScroll = preserveScroll === true;
+      },
+    });
+    await controller.loadFeed();
+    const button = new Button();
+    controller.bind(/** @type {HTMLElement} */ (/** @type {unknown} */ ({ querySelector: () => null, querySelectorAll: (/** @type {string} */ selector) => selector === "[data-action='learner-preference']" ? [button] : [] })));
+    button.click();
+    button.click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const html = controller.renderFeed();
+    assert(!html.includes("Summary of dismissed") && html.includes("Summary of replacement"), "The original card disappears and the replacement is shown.");
+    assert(html.indexOf("Summary of replacement") < html.indexOf("Summary of retained"), "The replacement occupies the dismissed slot.");
+    assert(calls.join(",") === "feed-batch,knowledge-preference,feed-batch", "Reload once without refreshing the entire batch.");
+    assert(focusPreservesScroll, "Keep the current scroll position when focusing the replacement.");
+  } finally {
+    if (originalElement) Object.defineProperty(globalThis, "HTMLElement", originalElement);
+    else Reflect.deleteProperty(globalThis, "HTMLElement");
+  }
+});
+
 Deno.test("daily targets use separate persisted study and quiz counts across five-card batches", async () => {
   const progress = buildProgress({ days: 7, now: "2026-09-01T12:00:00.000Z", subject: null, studies: [{ completedAt: "2026-09-01T10:00:00.000Z", itemCount: 5 }, { completedAt: "2026-09-01T11:00:00.000Z", itemCount: 5 }], attempts: [{ batchId: "b", questionId: "q", knowledgeId: "k", answeredAt: "2026-09-01T10:00:00.000Z", correct: false, score: 0, elapsedDays: null, previousCorrect: null, primarySubject: null }] });
   if (!progress.ok) throw new Error(progress.error.field);

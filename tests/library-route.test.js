@@ -929,19 +929,24 @@ Deno.test("Library uses approved descriptive copy and keeps intake on Upload", (
 
 Deno.test("Upload attaches validated source context without depending on Library pagination", async () => {
   let uploaded = false;
+  const started = /** @type {string[]} */ ([]);
   const page = createLibraryPage({
     fetch: async (url, init) => {
-      if(String(url).includes("source-status")) return Response.json({result:workflowStatus("extraction-loop")});
+      if(String(url).includes("source-status")) {
+        assert(started[0] === source.id, "Redirect can begin as soon as the upload is accepted.");
+        return Response.json({result:workflowStatus("extraction-loop")});
+      }
       assert(String(url).endsWith("/material"), "Bound upload must never create a private source or read pagination.");
       const command = JSON.parse(String(init?.body));
       assert(command.sourceId === source.id && command.runId === "run-a" && command.sourceRevision === source.revision, "Bound material keeps current identity and revision.");
       uploaded = true;
       return Response.json({result:{status:"attached",materialId:"material-a",runId:"run-a",reused:false}});
-    }, gatewayBaseUrl:"https://app.example/", escapeHtml:value=>value, formatDate:value=>value, createId:()=>"id", confirmDisable:()=>true, createObserver:()=>null, schedule:()=>1, cancel:()=>{},onNotice:()=>{},onError:()=>{},rerender:()=>{},
+    }, gatewayBaseUrl:"https://app.example/", escapeHtml:value=>value, formatDate:value=>value, createId:()=>"id", confirmDisable:()=>true, onProcessingStarted:id=>started.push(id), createObserver:()=>null, schedule:()=>1, cancel:()=>{},onNotice:()=>{},onError:()=>{},rerender:()=>{},
   });
   const form = new FormData(); form.set("title",source.title);form.set("content","Synthetic material");form.set("attested","on");
   await page.uploadMaterial(source.id,form,{source,runId:"run-a",reason:"Authorized material required."});
   assert(uploaded,"Validated source-bound upload must work after direct navigation.");
+  assert(started.length === 1 && started[0] === source.id, "Accepted upload opens its source in Library.");
 });
 Deno.test("Upload material failure retains inline retry context without a global toast", async () => {
   /** @type {string[]} */ const errors = [];
@@ -957,7 +962,7 @@ Deno.test("Upload material failure retains inline retry context without a global
   const library = createLibraryPage({
     fetch: fetchFixture, gatewayBaseUrl: "https://app.example/",
     escapeHtml: value => value, formatDate: value => value, createId: () => "id",
-    confirmDisable: () => true, createObserver: () => null, schedule: () => 1,
+    confirmDisable: () => true, onProcessingStarted: () => { throw new Error("Failed uploads must stay on Upload."); }, createObserver: () => null, schedule: () => 1,
     cancel: () => {}, onNotice: () => {}, onError: message => errors.push(message), rerender: () => {},
   });
   const upload = createUploadPage({
@@ -1073,18 +1078,31 @@ Deno.test('Cancel processing asks confirmation, preserves data on decline, and r
  confirmed=true;click();await new Promise(r=>setTimeout(r,0));assert(confirmations===2&&posts===1&&refreshPending,'Confirmed cancellation dispatches once and immediately refreshes knowledge.');assert(disabled&&!page.render({}).includes('data-library-source="source-a"'),'Canceled source card disappears while the refresh is still pending.');assert(!page.render({}).includes(knowledgeCard.summary),'Purged summaries disappear while the refresh is still pending.');assert(!page.renderProcessingStatus().includes('Processing'),'Confirmed canceled run stops the processing indicator immediately.');finishRefresh(Response.json({result:{items:[]}}));await new Promise(r=>setTimeout(r,0));canceled=false;await page.load();assert(!page.render({}).includes('data-library-source="source-a"'),"Removed source stays absent after reloading Library.");page.dispose();
 });
 
-Deno.test('Extraction redirect opens a reused source on a later Library page and focuses its own shelf card',async()=>{
+Deno.test('Extraction redirect opens later sources and focuses the processing heading or shelf card',async()=>{
  const descriptor=Object.getOwnPropertyDescriptor(globalThis,'HTMLElement');
- let focused=false,scrolled=false;
- class FocusCard {isConnected=true;getAttribute(){return source.id;}setAttribute(){}focus(){focused=true;}scrollIntoView(){scrolled=true;}}
+ class FocusCard {
+  isConnected=true; focused=false; scrolled=false;
+  /** @type {FocusCard|null} */ heading=null;
+  getAttribute(){return source.id;}
+  setAttribute(){}
+  closest(){return this.heading && {querySelector:()=>this.heading};}
+  focus(){this.focused=true;}
+  scrollIntoView(){this.scrolled=true;}
+ }
  Object.defineProperty(globalThis,'HTMLElement',{configurable:true,value:FocusCard});
  try{
+  for (const state of ["completed", "extraction-loop"]) {
   const scheduled=/** @type {{callback:()=>void,delay:number}[]} */([]);const card=new FocusCard();
+  if (state === "extraction-loop") card.heading = new FocusCard();
   const point={knowledgeId:'knowledge-a',sourceId:source.id,sourceRevision:source.revision,questionId:'q-a',title:'Point',summary:'Synthetic retained point.',sourceUrl:source.canonicalUrl,evidenceAnchorIds:['a'],media:null,questionLocked:true,sourceClassification:{mainSubject:'music',topic:'Meter'},sourceClassificationRevision:1};
-  const page=createLibraryPage({fetch:async input=>{const url=new URL(String(input));if(url.pathname.endsWith('/source-library'))return Response.json({result:{items:[url.searchParams.has('cursor')?source:sourceB],interestAreas:[],nextCursor:url.searchParams.has('cursor')?null:'second-page'}});if(url.pathname.endsWith('/library-knowledge'))return Response.json({result:{items:[point]}});return Response.json({result:workflowStatus('completed',url.searchParams.get('sourceId')??source.id)});},gatewayBaseUrl:'https://app.example/',storage:{getItem:()=> 'science',setItem:()=>{}},escapeHtml:v=>v,formatDate:v=>v,createId:()=> 'id',confirmDisable:()=>true,createObserver:()=>null,schedule:(callback,delay)=>{scheduled.push({callback,delay});return scheduled.length;},cancel:()=>{},onNotice:()=>{},onError:()=>{},rerender:()=>{}});
+  const page=createLibraryPage({fetch:async input=>{const url=new URL(String(input));if(url.pathname.endsWith('/source-library'))return Response.json({result:{items:[url.searchParams.has('cursor')?source:sourceB],interestAreas:[],nextCursor:url.searchParams.has('cursor')?null:'second-page'}});if(url.pathname.endsWith('/library-knowledge'))return Response.json({result:{items:[point]}});return Response.json({result:workflowStatus(state,url.searchParams.get('sourceId')??source.id)});},gatewayBaseUrl:'https://app.example/',storage:{getItem:()=> 'science',setItem:()=>{}},escapeHtml:v=>v,formatDate:v=>v,createId:()=> 'id',confirmDisable:()=>true,createObserver:()=>null,schedule:(callback,delay)=>{scheduled.push({callback,delay});return scheduled.length;},cancel:()=>{},onNotice:()=>{},onError:()=>{},rerender:()=>{}});
   await page.revealSource(source.id);const html=page.render({});assert(html.includes('data-library-source="source-a"'),'The selected source must be loaded even on a later catalog page.');assert(html.includes('value="music" selected'),'Extraction opens the shelf containing the selected source.');assert(html.includes('data-focus-key="library-source:source-a"'),'Card focus identity must survive later progress refreshes.');
+  assert(html.includes('id="library-processing-title"') === (state === "extraction-loop"), "Active sources are in the Processing sources section.");
   page.bind(/** @type {HTMLElement} */(/** @type {unknown} */({querySelector:()=>null,querySelectorAll:(/** @type {string} */selector)=>selector==='[data-library-source]'?[card]:[]})));
-  const focus=scheduled.find(item=>item.delay===0);assert(focus!==undefined,'Card focus follows rendering, without waiting for a status interval.');focus?.callback();assert(focused&&scrolled,'The matching card receives keyboard focus and is brought into view.');page.dispose();
+  const focus=scheduled.find(item=>item.delay===0);assert(focus!==undefined,'Card focus follows rendering, without waiting for a status interval.');focus?.callback();const target = card.heading ?? card;
+  assert(target.focused && target.scrolled, 'The processing heading or completed source card receives focus and is brought into view.');
+  page.dispose();
+  }
  }finally{if(descriptor)Object.defineProperty(globalThis,'HTMLElement',descriptor);else Reflect.deleteProperty(globalThis,'HTMLElement');}
 });
 

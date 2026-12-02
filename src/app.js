@@ -8,6 +8,7 @@ import { subjectPresentation } from "./features/knowledge-subjects/presentation.
 import { FeedbackAudioService } from "./features/experience/audio.js";
 import { applyPresentationUpdate, resolveTheme } from "./features/experience/presentation.js";
 import { SettingsRepository } from "./features/experience/settings.js";
+import { DEFAULT_REVIEW_COUNTDOWN_SECONDS } from "./features/experience/contracts.js";
 import { revealCards } from "./features/experience/reveal.js";
 import { cancelSparkEffects } from "./features/experience/spark.js";
 import { createCardReader } from "./features/learning-generation/card-reader.js";
@@ -17,9 +18,11 @@ import { RecallRepository } from "./features/recall/repository.js";
 import { StudyRepository } from "./features/study/repository.js";
 import { StudyService } from "./features/study/service.js";
 import { IndexedDbPersistence } from "./persistence/indexeddb.js";
+import { createShellMarkup } from "./shell-markup.js";
 import { RECORD_KINDS } from "./persistence/contracts.js";
 
 const freeze = Object.freeze;
+const settingsMarkup = createShellMarkup("settings-markup");
 const revealedCards = new Set();
 const cardReader = createCardReader();
 /** @type {IntersectionObserver|null} */ let cardObserver = null;
@@ -230,7 +233,7 @@ const dailyLearningService = new DailyLearningService({
   createId: () => crypto.randomUUID(),
 });
 
-let revealProcessingOnNavigation = false;
+/** @type {string | true | null} */ let libraryDestination = null;
 let activeView = parseRoute(location.hash).view;
 let discoveryItemId = parseRoute(location.hash).discoveryItemId;
 /** @type {import("./features/feed/service.js").FeedService | null} */
@@ -549,7 +552,7 @@ async function loadActiveRoute() {
         if (uploadPage === null) {
           const { createUploadPage } = await import("./features/uploads/page.js");
           const library = libraryPageController;
-          uploadPage = createUploadPage({ storage:resolveSettingsStorage(),onError:message=>{errorMessage=message;notice=null;},fetch, baseUrl:new URL("./",location.href).href,createId:()=>crypto.randomUUID(),onChange:()=>render(),onRenamed:(id,title)=>library.renamed(id,title),onExtracted:()=> (learnerController?.refreshFeed(),location.hash="library"),upload:async(id,form,context)=>{await library.uploadMaterial(id,form,context);return library.uploadResult();} });
+          uploadPage = createUploadPage({ storage:resolveSettingsStorage(),onError:message=>{errorMessage=message;notice=null;},fetch, baseUrl:new URL("./",location.href).href,createId:()=>crypto.randomUUID(),onChange:()=>render(),onRenamed:(id,title)=>library.renamed(id,title),onExtracted:()=> { void learnerController?.refreshFeed(); },upload:async(id,form,context)=>{await library.uploadMaterial(id,form,context);return library.uploadResult();} });
         }
         const prefill = uploadPrefill;
         uploadPrefill = null;
@@ -610,12 +613,7 @@ async function loadActiveRoute() {
           },
           navigateToLibrary: (sourceId) => {
             learnerController?.refreshFeed();
-            void libraryPageController?.revealSource(sourceId).catch(() => {
-              libraryRouteIssue = APP_COPY.libraryRouteUnavailable;
-              render();
-            });
-            activeView = "library";
-            location.hash = "library";
+            openLibraryDestination(sourceId);
           },
           rerender: () => render(),
         });
@@ -650,6 +648,7 @@ async function loadLearnerController() {
     now: () => new Date().toISOString(),
     createId: () => crypto.randomUUID(),
     getDailyTargets: () => ({ learning: dailySettings?.dailyStudyTarget ?? 5, review: dailySettings?.dailyRecallLimit ?? 5 }),
+    getReviewCountdownSeconds: () => experienceSettings.reviewCountdownSeconds ?? DEFAULT_REVIEW_COUNTDOWN_SECONDS,
     onChange: (message, preferredFocusKey = null, fallbackHeadingId = null, refreshedView, preserveScroll = false) => {
       notice = message ?? null;
       progressDirty = true;
@@ -692,6 +691,7 @@ async function loadLibraryRoute() {
         confirmCancel: (source) => confirm(APP_COPY.cancelProcessing.replace("{}",()=>source.title)),
         confirmUpload,
         navigateToUpload: (hash, prefill) => { uploadPrefill=prefill??null;location.hash = hash; },
+        onProcessingStarted: openLibraryDestination,
         createObserver: (load) => {
           if (!("IntersectionObserver" in globalThis)) return null;
           const observer = new IntersectionObserver((entries) => {
@@ -1032,29 +1032,24 @@ function renderDiscoverView() {
 }
 
 function renderSettingsPreferences() {
-  return `<fieldset class="settings-group"><legend>Appearance</legend><p class="settings-form-note">An open notebook by day. An observatory by night. Each has its own layout.</p><div class="segmented-control">${
-    themeOption("system", "System")
-  }${themeOption("light", "Fieldnotes")}${
-    themeOption("dark", "Observatory")
-  }</div></fieldset><label class="switch-control"><span><strong>Interface sounds</strong><small>Interaction and quiz cues</small></span><input type="checkbox" data-setting="sound" data-focus-key="setting-sound" ${
-    experienceSettings.soundEnabled ? "checked" : ""
-  }></label><label class="switch-control"><span><strong>Interface motion</strong><small>Device reduced-motion settings take priority</small></span><input type="checkbox" data-setting="motion" data-focus-key="setting-motion" ${experienceSettings.motionEnabled === false ? "" : "checked"}></label><form class="daily-settings-form" data-daily-settings-form><fieldset class="settings-group"><legend>Daily learning</legend><label for="daily-study-target">Daily learning target</label><input id="daily-study-target" name="daily-study-target" type="number" min="1" max="50" step="1" value="${
-    dailySettings?.dailyStudyTarget ?? 5
-  }"><label for="daily-recall-limit">Daily review target</label><input id="daily-recall-limit" name="daily-recall-limit" type="number" min="0" step="1" value="${
-    dailySettings?.dailyRecallLimit ?? 5
-  }"><p class="settings-form-note">Independent daily goals: knowledge cards studied on Feed and quiz cards completed on Review. Both pages show up to five cards at a time.</p><p class="settings-form-error" data-daily-settings-error tabindex="-1"></p><button class="button secondary" type="submit">Save learning targets</button></fieldset></form>${
-    settingsIssue === null ? "" : `<div class="settings-recovery" role="status">
-            <p>${escapeHtml(friendlySettingsFailure(settingsIssue.kind))}</p>
-            <button class="button secondary" type="button" data-action="reset-settings" data-focus-key="reset-settings">Reset display settings</button>
-          </div>`
-  }<details class="youtube-information"><summary>YouTube information</summary>${APP_COPY.discoverMarkup.youtubeConnected}</details>`;
+  return settingsMarkup(0,
+    themeOption("system", "System"),
+    themeOption("light", "Fieldnotes"),
+    themeOption("dark", "Observatory"),
+    experienceSettings.soundEnabled ? "checked" : "",
+    experienceSettings.motionEnabled === false ? "" : "checked",
+    dailySettings?.dailyStudyTarget ?? 5,
+    dailySettings?.dailyRecallLimit ?? 5,
+    experienceSettings.reviewCountdownSeconds ?? DEFAULT_REVIEW_COUNTDOWN_SECONDS,
+    settingsIssue === null ? "" : settingsMarkup(1, escapeHtml(friendlySettingsFailure(settingsIssue.kind))),
+    APP_COPY.discoverMarkup.youtubeConnected,
+  );
 }
 
 /** @param {"system" | "light" | "dark"} mode @param {string} label */
 function themeOption(mode, label) {
-  return `<label><input type="radio" name="theme-mode" value="${mode}" data-setting="theme" data-focus-key="theme-${mode}" ${
-    experienceSettings.themeMode === mode ? "checked" : ""
-  }><span>${label}<small>${mode === "system" ? "Use device" : mode === "light" ? "Light" : "Dark"}</small></span></label>`;
+  return settingsMarkup(2, mode, mode, experienceSettings.themeMode === mode ? "checked" : "", label,
+    mode === "system" ? "Use device" : mode === "light" ? "Light" : "Dark");
 }
 
 function renderFeed() {
@@ -1084,6 +1079,22 @@ function renderRouteFailure(route, title, message) {
   }</p><button class="button primary" type="button" data-action="retry-route" data-route="${route}">Try again</button></section>`;
 }
 
+/** @param {string | true} destination A specific source ID or the active processing section. */
+function openLibraryDestination(destination) {
+  if (activeView !== "library" || parseRoute(location.hash).view !== "library") {
+    libraryDestination = destination;
+    location.hash = "library";
+    return;
+  }
+  const reveal = destination === true
+    ? libraryPageController?.revealProcessing()
+    : libraryPageController?.revealSource(destination);
+  void reveal?.catch(() => {
+    libraryRouteIssue = APP_COPY.libraryRouteUnavailable;
+    render();
+  });
+}
+
 function bindInteractions() {
   cardReader.bind(root);
   root.querySelectorAll("[data-view]").forEach((element) => {
@@ -1097,10 +1108,7 @@ function bindInteractions() {
       }
     });
   });
-  root.querySelector("[data-library-processing-open]")?.addEventListener("click", () => {
-    if (activeView === "library") void libraryPageController?.revealProcessing();
-    else { revealProcessingOnNavigation = true; location.hash = "library"; }
-  });
+  root.querySelector("[data-library-processing-open]")?.addEventListener("click", () => openLibraryDestination(true));
   if (activeView === "progress") progressPage?.bind(root);
   if (activeView === "settings") settingsPage?.bind(root);
   if (activeView === "discover") discoveryPage?.bind(root);
@@ -1162,6 +1170,19 @@ function bindInteractions() {
     "submit",
     (event) => void saveDailySettings(event),
   );
+  root.querySelector("[data-review-countdown-form]")?.addEventListener("submit", event => {
+    event.preventDefault();
+    const input = root.querySelector("#review-countdown");
+    if (!(input instanceof HTMLInputElement)) return;
+    const seconds = input.valueAsNumber;
+    void loadExperienceActions().then(actions => {
+      if (actions.updateReviewCountdown(seconds)) {
+        notice = "Review countdown saved.";
+        errorMessage = null;
+        renderMessagesOnly();
+      }
+    });
+  });
 }
 
 async function loadMore(restoreAppendedFocus = true) {
@@ -1481,6 +1502,8 @@ function registerOfflineSupport() {
   });
   addEventListener("hashchange", () => {
     const route = parseRoute(location.hash);
+    const destination = route.view === "library" ? libraryDestination : null;
+    libraryDestination = null;
     const preserveResults = activeView === "discover" && route.view === "discover" && matchMedia("(min-width: 801px)").matches;
     activeView = route.view;
     discoveryItemId = route.discoveryItemId;
@@ -1497,10 +1520,7 @@ function registerOfflineSupport() {
         `nav-${route.view}`,
         route.view === "feed" ? "feed-title" : `${route.view}-title`,
       );
-      if (revealProcessingOnNavigation && route.view === "library") {
-        revealProcessingOnNavigation = false;
-        await libraryPageController?.revealProcessing();
-      }
+      if (destination !== null && activeView === "library") openLibraryDestination(destination);
     });
   });
   if ("serviceWorker" in navigator) {

@@ -18,7 +18,8 @@
  *   readonly visualTheme: VisualTheme,
  *   readonly layoutMode: LayoutMode,
  *   readonly soundEnabled: boolean,
- *   readonly motionEnabled?: boolean
+ *   readonly motionEnabled?: boolean,
+ *   readonly reviewCountdownSeconds?: number
  * }} ExperienceSettings
  */
 
@@ -175,4 +176,4 @@
  * | { readonly kind: "TransitionAppliedWithCompletionFailure", readonly error: Extract<MotionFailure, { kind: "TransitionCompletionFailed" }> }} MotionOutcome
  */
 
-export {};
+export const DEFAULT_REVIEW_COUNTDOWN_SECONDS = 15;

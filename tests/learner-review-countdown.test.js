@@ -4,7 +4,7 @@ import { createLearnerController } from '../src/features/learning-generation/lea
 /** @param {unknown} condition @param {string} message */
 function assert(condition, message) { if (!condition) throw new Error(message); }
 
-Deno.test('Review countdowns wait fifteen seconds, allow early keyboard activation, preserve slots and cancel on navigation', async () => {
+Deno.test('Review honors default and custom countdowns, permits early activation, and preserves slots', async () => {
   const globals = ['document', 'HTMLElement', 'CSS', 'setTimeout', 'clearTimeout'];
   const descriptors = globals.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
   const originalNow = Date.now;
@@ -19,7 +19,7 @@ Deno.test('Review countdowns wait fifteen seconds, allow early keyboard activati
     Object.defineProperty(globalThis, 'document', { configurable: true, value: { getElementById: (/** @type {string} */ id) => ({ textContent: shell.match(new RegExp(`<script id="${id}" type="application/json">([\\s\\S]*?)</script>`))?.[1] }) } });
     Object.defineProperty(globalThis, 'HTMLElement', { configurable: true, value: Button });
     Object.defineProperty(globalThis, 'CSS', { configurable: true, value: { escape: (/** @type {string} */ text) => text } });
-    for (const mode of ['automatic', 'manual', 'batch', 'manual-batch', 'navigation', 'failure']) {
+    for (const mode of ['automatic', 'custom-skip', 'custom-batch', 'manual', 'batch', 'manual-batch', 'navigation', 'failure']) {
       let clock = 0, timerId = 0, calls = 0;
       /** @type {Map<number, () => void>} */ const timers = new Map();
       Object.defineProperty(globalThis, 'setTimeout', { configurable: true, value: (/** @type {() => void} */ callback) => { timers.set(++timerId, callback); return timerId; } });
@@ -27,6 +27,8 @@ Deno.test('Review countdowns wait fifteen seconds, allow early keyboard activati
       Date.now = () => clock;
       const tick = () => { const callbacks = [...timers.values()]; timers.clear(); callbacks.forEach(callback => callback()); };
       const isBatch = mode.includes('batch');
+      const custom = mode.startsWith('custom');
+      const duration = custom ? 4 : 15;
       const batch = { batchId: 'batch', learningDay: '2026-10-23', status: isBatch ? 'completed' : 'open', itemIds: ['skipped', 'other'], revision: 1, createdAt: '2026-10-23T00:00:00Z', completedAt: isBatch ? '2026-10-23T01:00:00Z' : null };
       const question = (/** @type {string} */ questionId) => ({ questionId, knowledgeId: questionId, title: 'Synthetic source', prompt: 'Name the home note: ____.', kind: 'fill-blank', choices: null, blanks: [{ id: 'blank-1' }], sourceAnchorIds: ['a'], revision: 1 });
       const projection = { batch, questions: ['skipped', 'other'].map(question), skipped: isBatch ? [] : [{ questionId: 'skipped', completed: false, feedback: { correctAnswer: 'tonic', explanation: 'The tonic is the home note.' } }], dueCount: 3 };
@@ -39,7 +41,7 @@ Deno.test('Review countdowns wait fifteen seconds, allow early keyboard activati
       }));
       /** @type {Parameters<Parameters<typeof createLearnerController>[0]['onChange']>[]} */ const changes = [];
       /** @type {ReturnType<typeof createLearnerController> | null} */ let controller = null;
-      controller = createLearnerController({ baseUrl: 'https://app.example.test/', timeoutMs: 1000, escapeHtml: text => text, now: () => '2026-10-23T00:00:00Z', createId: () => 'id', onChange: (...args) => { changes.push(args); controller?.bind(root); }, fetch: async (input, options) => {
+      controller = createLearnerController({ baseUrl: 'https://app.example.test/', timeoutMs: 1000, escapeHtml: text => text, now: () => '2026-10-23T00:00:00Z', createId: () => 'id', getReviewCountdownSeconds: custom ? () => duration : undefined, onChange: (...args) => { changes.push(args); controller?.bind(root); }, fetch: async (input, options) => {
         if (options?.method !== 'POST') return Response.json({ result: projection });
         calls++;
         assert(String(input).endsWith(isBatch ? '/refresh' : '/replace'), 'Use the intended command, never a grading endpoint.');
@@ -48,7 +50,7 @@ Deno.test('Review countdowns wait fifteen seconds, allow early keyboard activati
       } });
       await controller.loadReview();
       controller.bind(root);
-      assert(controller.renderReview().includes('data-countdown-seconds>15<'), 'Countdown begins at fifteen.');
+      assert(controller.renderReview().includes(`data-countdown-seconds>${duration}<`), 'Countdown starts at the configured duration.');
       if (mode === 'navigation') {
         controller.unbind(); clock = 20_000; tick();
         assert(calls === 0, 'Leaving Review cancels active timers.');
@@ -57,9 +59,9 @@ Deno.test('Review countdowns wait fifteen seconds, allow early keyboard activati
         (isBatch ? batchButton : replaceButton).click?.();
         (isBatch ? batchButton : replaceButton).click?.();
       } else {
-        clock = 14_900; tick();
-        assert(calls === 0 && seconds.textContent === '1', 'Feedback remains visible until the full fifteen seconds elapse.');
-        clock = 15_000; tick();
+        clock = duration * 1000 - 100; tick();
+        assert(calls === 0 && seconds.textContent === '1', 'Feedback remains visible for the full countdown.');
+        clock = duration * 1000; tick();
       }
       for (let step = 0; step < 20; step++) await Promise.resolve();
       if (mode === 'failure') {

@@ -1,6 +1,7 @@
 // @ts-check
 import { createShellMarkup } from "../../shell-markup.js";
 import { pendingSpark, playSpark, sparkIcon } from "../experience/spark.js";
+import { DEFAULT_REVIEW_COUNTDOWN_SECONDS } from "../experience/contracts.js";
 
 import { inlineLinkSpans } from "../knowledge-workflows/inline-links.js";
 
@@ -26,6 +27,7 @@ import { LearningBatchGatewayClient } from "./batches-gateway.js";
  *   readonly now: () => string,
  *   readonly createId: () => string,
  *   readonly getDailyTargets?: () => { readonly learning: number, readonly review: number },
+ *   readonly getReviewCountdownSeconds?: () => number,
  *   readonly onChange: (notice?: string, preferredFocusKey?: string | null, fallbackHeadingId?: string | null, refreshedView?: "feed" | "review", preserveScroll?: boolean) => void
  * }} LearnerControllerDependencies
  */
@@ -58,7 +60,14 @@ export function createLearnerController(dependencies) {
   /** @type {ReturnType<typeof setTimeout> | undefined} */ let countdownTimer;
 
   /** @param {string} key */
-  function startCountdown(key) { if (!countdowns.has(key)) countdowns.set(key, Date.now() + 15_000); }
+  function startCountdown(key) { if (!countdowns.has(key)) countdowns.set(key, Date.now()); }
+
+  /** @param {number} startedAt */
+  function countdownProgress(startedAt) {
+    const duration = dependencies.getReviewCountdownSeconds?.() ?? DEFAULT_REVIEW_COUNTDOWN_SECONDS;
+    const elapsed = Math.max(0, (Date.now() - startedAt) / 1000);
+    return { seconds: Math.ceil(Math.max(0, duration - elapsed)), offset: 100 * Math.min(1, elapsed / duration) };
+  }
 
   function unbind() {
     clearTimeout(countdownTimer);
@@ -68,12 +77,12 @@ export function createLearnerController(dependencies) {
   function tickCountdowns() {
     const root = countdownRoot;
     if (!root?.isConnected) return;
-    for (const [key, deadline] of countdowns) {
-      const remaining = Math.max(0, deadline - Date.now());
+    for (const [key, startedAt] of countdowns) {
+      const { seconds: remaining, offset } = countdownProgress(startedAt);
       const button = root.querySelector(`[data-review-countdown="${CSS.escape(key)}"]`);
       const seconds = button?.querySelector("[data-countdown-seconds]");
-      if (seconds) seconds.textContent = String(Math.ceil(remaining / 1000));
-      button?.querySelector(".spark-ring")?.setAttribute("stroke-dashoffset", String(100 - remaining / 150));
+      if (seconds) seconds.textContent = String(remaining);
+      button?.querySelector(".spark-ring")?.setAttribute("stroke-dashoffset", String(offset));
       if (remaining === 0 && !review.value?.questions.some(question => questionPending(question.questionId)) && review.state !== "loading") {
         if (key === "batch") void refreshReview(true);
         else void replaceReview(key);
@@ -85,8 +94,8 @@ export function createLearnerController(dependencies) {
 
   /** @param {string} key @param {string} label @param {string} action @param {string} [questionId] */
   function countdownButton(key, label, action, questionId = "") {
-    const remaining = Math.max(0, (countdowns.get(key) ?? Date.now()) - Date.now());
-    return feedMarkup(30, action, escapeHtml(questionId), escapeHtml(key), escapeHtml(key), 100 - remaining / 150, Math.ceil(remaining / 1000), label);
+    const { seconds, offset } = countdownProgress(countdowns.get(key) ?? Date.now());
+    return feedMarkup(30, action, escapeHtml(questionId), escapeHtml(key), escapeHtml(key), offset, seconds, label);
   }
 
   async function loadDailyProgress() {
@@ -165,8 +174,12 @@ export function createLearnerController(dependencies) {
     return result;
   }
 
+  function feedBatchPending() {
+    return feed.state === "loading" || pending.has("feed-refresh") || pending.has("feed-complete") || pending.has("feed-replacement");
+  }
+
   async function refreshFeed() {
-    if (!begin("feed-refresh")) return;
+    if (feedBatchPending() || !begin("feed-refresh")) return;
     const result = await gateway.refreshFeed(`feed-refresh:${createId()}`);
     pending.delete("feed-refresh");
     feed = result.ok ? { state: "success", value: result.value, error: null } : { state: "error", value: feed.value, error: result.error };
@@ -176,7 +189,7 @@ export function createLearnerController(dependencies) {
   async function completeFeed() {
     const batch = feed.value?.batch;
     if (batch === null || batch === undefined || batch.status !== "open") return;
-    if (!begin("feed-complete")) return;
+    if (feedBatchPending() || !begin("feed-complete")) return;
     await loadDailyProgress();
     const studiedBefore = dailyProgress?.studyItems;
     const result = await gateway.completeFeed(batch.batchId, `feed-complete:${batch.batchId}`);
@@ -336,9 +349,32 @@ export function createLearnerController(dependencies) {
     const choice = button.dataset.preference;
     if (knowledgeId === "" || (choice !== "more" && choice !== "less")) return;
     const actionKey = `preference:${knowledgeId}:${choice}`;
+    const slot = feed.value?.items.findIndex(item => item.knowledgeId === knowledgeId) ?? -1;
     if (pending.has(`preference:${knowledgeId}:more`) || pending.has(`preference:${knowledgeId}:less`)) return;
+    if (choice === "less") {
+      if (slot < 0 || feedBatchPending()) return;
+      pending.add("feed-replacement");
+    }
     begin(actionKey);
     const result = await gateway.setPreference(knowledgeId, choice, `knowledge-preference:${knowledgeId}:${choice}:${createId()}`);
+    if (result.ok && choice === "less") {
+      const requestedDay = day();
+      const next = await gateway.loadFeed(requestedDay);
+      pending.delete("feed-replacement");
+      pending.delete(actionKey);
+      if (next.ok) {
+        feedDay = requestedDay;
+        feed = { state: "success", value: next.value, error: null };
+        const replacement = next.value.items[slot] ?? next.value.items.at(-1);
+        onChange(undefined, replacement ? `read:${replacement.knowledgeId}` : null, "feed-title", undefined, true);
+        onChange("Preference saved.");
+      } else {
+        feed = { state: "error", value: null, error: next.error };
+        onChange(undefined, null, "feed-title", undefined, true);
+      }
+      return;
+    }
+    if (choice === "less") pending.delete("feed-replacement");
     pending.delete(actionKey);
     if (!result.ok) {
       feed = { state: "error", value: feed.value, error: result.error };

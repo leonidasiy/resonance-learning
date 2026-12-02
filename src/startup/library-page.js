@@ -42,6 +42,7 @@ function workflowNeedsRefresh(statuses) {
  *   readonly confirmDisable: (source: LibrarySource) => boolean,
  *   readonly confirmUpload?: (message:string,sourceUrl?:string)=>boolean,
  *   readonly navigateToUpload?: (hash:string,prefill?:import("../features/uploads/page.js").UploadPrefill)=>void,
+ *   readonly onProcessingStarted?: (sourceId:string)=>void,
  *   readonly confirmRetryFailed?: (count:number,quizzes?:boolean) => boolean,
  *   readonly confirmCancel?: (source: LibrarySource) => boolean,
  *   readonly createObserver: (load: () => void) => PageObserver | null,
@@ -520,7 +521,10 @@ export function createLibraryPage(dependencies) {
     );
     rerender();
     if(cancel)await loadKnowledge(true);
-    if(!cancel)trackedSourceIds.add(status.sourceId);
+    if (!cancel) {
+      trackedSourceIds.add(status.sourceId);
+      dependencies.onProcessingStarted?.(status.sourceId);
+    }
     await loadWorkflowStatuses(true);
   }
 
@@ -684,6 +688,7 @@ export function createLibraryPage(dependencies) {
       uploadSucceeded = true;
       onNotice(uploadMessage);
       if (!items.some(item => item.id === source.id)) items.push(source);
+      dependencies.onProcessingStarted?.(source.id);
     } finally {
       pendingSourceId = null;
       uploading = false;
@@ -700,11 +705,19 @@ export function createLibraryPage(dependencies) {
   function bind(root) {
     observer?.disconnect();
     observer = null;
-    if(pendingFocusSourceId!==null){
+    if(pendingFocusSourceId!==null && read===null){
       const requested=[...root.querySelectorAll("[data-library-source]")].find(element=>element.getAttribute("data-library-source")===pendingFocusSourceId);
       if(requested instanceof HTMLElement){
         if(focusHandle!==null)cancel(focusHandle);
-        focusHandle=schedule(()=>{focusHandle=null;if(disposed||!requested.isConnected)return;requested.focus({preventScroll:true});requested.scrollIntoView({block:"center"});pendingFocusSourceId=null;},0);
+        focusHandle=schedule(()=>{
+          focusHandle=null;
+          if(disposed||!requested.isConnected)return;
+          const heading = requested.closest(".library-processing")?.querySelector("#library-processing-title");
+          const target = heading instanceof HTMLElement ? heading : requested;
+          target.focus({preventScroll:true});
+          target.scrollIntoView({block:target===requested?"center":"start"});
+          pendingFocusSourceId=null;
+        },0);
       }
     }
     root.querySelector("[data-library-subject]")?.addEventListener("change", event => {

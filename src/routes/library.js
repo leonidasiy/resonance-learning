@@ -81,7 +81,7 @@ function renderCollection(model) {
   const ordered = [...collection.items].sort((a, b) => b.approvedAt.localeCompare(a.approvedAt) || b.id.localeCompare(a.id));
   const processing = ordered.filter(source => (model.workflowStatuses ?? []).some(status => status.sourceId === source.id && countProcessingWorkflowStatuses([status]) > 0));
   const shelf = ordered.filter(source => !processing.includes(source));
-  const processingSection = processing.length ? `<section class="library-processing" aria-labelledby="library-processing-title"><h2 id="library-processing-title">Processing sources</h2>${processing.map(source => renderSource(model, source)).join("")}</section>` : "";
+  const processingSection = processing.length ? shellMarkup(94, processing.map(source => renderSource(model, source)).join("")) : "";
   const selected = collection.subject ?? "all";
   const subjects = [{ id: "all", label: "All" }, ...SUBJECTS, { id: "unclassified", label: "Unclassified" }];
   const visible = selected === "all" ? shelf : shelf.filter(source => librarySourceSubjects(source, model.knowledge ?? []).includes(selected));

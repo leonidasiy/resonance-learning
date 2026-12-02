@@ -121,6 +121,16 @@ Deno.test("motion preference is optional for legacy records, validated and persi
   assertEquals(repository.save(/** @type {import("../src/features/experience/contracts.js").ExperienceSettings} */ (/** @type {unknown} */ ({ ...defaultSettings, motionEnabled: "yes" }))).ok, false);
 });
 
+Deno.test("Review countdown persists a positive whole number of seconds", () => {
+  const repository = createSettingsRepository(new FakeStorage());
+  assertEquals(repository.save({ ...defaultSettings, reviewCountdownSeconds: 7 }).ok, true);
+  for (const invalid of [0, -1, 1.5, Infinity]) {
+    assertEquals(repository.save({ ...defaultSettings, reviewCountdownSeconds: invalid }).ok, false);
+  }
+  const reloaded = repository.load();
+  assertEquals(reloaded.ok && reloaded.value.reviewCountdownSeconds, 7);
+});
+
 Deno.test("settings save, reload, repeat, and erase within one owner", () => {
   const storage = new FakeStorage();
   const repository = createSettingsRepository(storage);

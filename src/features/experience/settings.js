@@ -272,7 +272,7 @@ function validateSettings(value, themeIds, layoutIds) {
     return malformed("document");
   }
   const settings =
-    /** @type {{ schemaVersion?: unknown, themeMode?: unknown, visualTheme?: unknown, layoutMode?: unknown, soundEnabled?: unknown, motionEnabled?: unknown }} */ (
+    /** @type {{ schemaVersion?: unknown, themeMode?: unknown, visualTheme?: unknown, layoutMode?: unknown, soundEnabled?: unknown, motionEnabled?: unknown, reviewCountdownSeconds?: unknown }} */ (
       value
     );
   if (settings.schemaVersion !== SETTINGS_SCHEMA_VERSION) {
@@ -314,6 +314,8 @@ function validateSettings(value, themeIds, layoutIds) {
     return malformed("soundEnabled");
   }
   if (settings.motionEnabled !== undefined && typeof settings.motionEnabled !== "boolean") return malformed("motionEnabled");
+  const countdown = settings.reviewCountdownSeconds;
+  if (countdown !== undefined && (typeof countdown !== "number" || !Number.isSafeInteger(countdown) || countdown < 1)) return malformed("reviewCountdownSeconds");
   return {
     ok: true,
     value: freeze({
@@ -323,6 +325,7 @@ function validateSettings(value, themeIds, layoutIds) {
       layoutMode: /** @type {LayoutMode} */ (settings.layoutMode),
       soundEnabled: settings.soundEnabled,
       ...(settings.motionEnabled === undefined ? {} : { motionEnabled: settings.motionEnabled }),
+      ...(countdown === undefined ? {} : { reviewCountdownSeconds: countdown }),
     }),
   };
 }
